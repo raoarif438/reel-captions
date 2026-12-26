@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reel captions aur auto grading</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef1f7;--card:#fff;--ink:#17203a;--line:#c9d0e0;--act:#3346d3;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#141a2e;--card:#1e2642;--ink:#eef1f7;--line:#3a456b;--act:#ffd84d;--on:#17203a}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:480px;margin:auto;padding:20px}
+h1{font-size:1.7rem;line-height:1.2}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0}
+button,select,input,textarea{font:inherit;color:inherit;max-width:100%}
+select,textarea,input[type=text]{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px}
+button{background:var(--act);color:var(--on);border:0;border-radius:8px;padding:11px 14px;margin:4px 4px 4px 0;font-weight:600}
+button:disabled{opacity:.4}
+canvas{display:block;width:100%;max-height:70vh;object-fit:contain;background:#000;border-radius:8px}
+textarea{width:100%;box-sizing:border-box;margin-top:4px}
+#status{font-weight:600}
+</style>
+</head>
+<body>
+<main>
+<h1>Apni reel par captions aur color grading lagayein</h1>
+<section>
+  <input type="file" id="file" accept="video/*">
+  <p id="status" aria-live="polite">Pehle apni video chunein.</p>
+</section>
+<section>
+  <canvas id="cv" width="720" height="1280"></canvas>
+  <button id="play" disabled>Chalayein / rokein</button>
+  <label>Grading <select id="grade"><option value="auto">Auto</option><option value="warm">Warm</option><option value="cinema">Cinematic</option><option value="bw">Black and white</option><option value="">Original</option></select></label>
+</section>
+<section>
+  <label>Video ki zaban
+    <select id="lang"><option value="roman">Roman Urdu (message wali)</option><option value="urdu">Urdu</option><option value="hindi">Hindi</option><option value="english">English</option><option value="punjabi">Punjabi</option></select>
+  </label><br>
+  <button id="cap" disabled>Captions banayein</button>
+  <div id="list"></div>
+</section>
+<section>
+  <button id="save" disabled>Video download karein</button>
+  <button id="srt" disabled>SRT download karein</button>
+</section>
+</main>
+<script type="module">
+const $=id=>document.getElementById(id), cv=$('cv'), g=cv.getContext('2d');
+const video=document.createElement('video'); video.muted=true; video.playsInline=true;
+let ac, raw, src, caps=[], asr, rec, t0=0;
+const say=t=>$('status').textContent=t;
+
+// Sample frame ki roshni aur contrast dekh kar auto grade
+function autoGrade(){
+  const c=document.createElement('canvas'); c.width=c.height=64;
+  const x=c.getContext('2d'); x.drawImage(video,0,0,64,64);
+  const d=x.getImageData(0,0,64,64).data, l=[];
+  for(let i=0;i<d.length;i+=4) l.push(.2126*d[i]+.7152*d[i+1]+.0722*d[i+2]);
+  const m=l.reduce((a,v)=>a+v,0)/l.length, sd=Math.sqrt(l.reduce((a,v)=>a+(v-m)**2,0)/l.length);
+  const lim=(v,a,b)=>Math.min(b,Math.max(a,v));
+  return `brightness(${lim(120/(m||1),.9,1.25)}) contrast(${lim(60/(sd||1),1,1.25)}) saturate(1.15)`;
+}
+// Devanagari se Roman Urdu
+const fix={'है':'hai','हैं':'hain','में':'mein','मैं':'main','नहीं':'nahi','क्या':'kya','क्यों':'kyun','और':'aur','यह':'ye','ये':'ye','वह':'wo','वो':'wo','आप':'aap','हम':'hum','तो':'to','की':'ki','का':'ka','के':'ke','को':'ko','से':'se','पर':'par','भी':'bhi','ही':'hi','कि':'ke','मुझे':'mujhe','मेरा':'mera','मेरी':'meri','बहुत':'bohat','कैसे':'kaise','कैसा':'kaisa','अच्छा':'acha','हूँ':'hoon','हूं':'hoon','था':'tha','थे':'thay','थी':'thi','एक':'aik','लिए':'liye','वीडियो':'video','बात':'baat','अगर':'agar','लेकिन':'lekin','करें':'karein','रहा':'raha','रहे':'rahe','रही':'rahi'};
+const C={क:'k',ख:'kh',ग:'g',घ:'gh',ङ:'n',च:'ch',छ:'chh',ज:'j',झ:'jh',ञ:'n',ट:'t',ठ:'th',ड:'d',ढ:'dh',ण:'n',त:'t',थ:'th',द:'d',ध:'dh',न:'n',प:'p',फ:'ph',ब:'b',भ:'bh',म:'m',य:'y',र:'r',ल:'l',व:'w',श:'sh',ष:'sh',स:'s',ह:'h'};
+const V={अ:'a',आ:'aa',इ:'i',ई:'i',उ:'u',ऊ:'oo',ए:'e',ऐ:'ai',ओ:'o',औ:'au',ऋ:'ri',ऑ:'o'};
+const M={'ा':'a','ि':'i','ी':'i','ु':'u','ू':'oo','े':'e','ै':'ai','ो':'o','ौ':'au','ृ':'ri','ॉ':'o'};
+const N={'क':'q','ख':'kh','ग':'gh','ज':'z','फ':'f','ड':'r','ढ':'rh'};
+function word(w){
+  if(fix[w]) return fix[w];
+  const u=[]; // [consonant, vowel, inherent]
+  for(const ch of w.normalize('NFD')){
+    const last=u[u.length-1];
+    if(C[ch]) u.push([C[ch],'a',true,ch]);
+    else if(V[ch]) u.push(['',V[ch]]);
+    else if(ch in M && last){last[1]=M[ch];last[2]=false}
+    else if(ch==='्' && last){last[1]='';last[2]=false}
+    else if(ch==='़' && last){last[0]=N[last[3]]||last[0]}
+    else if(ch==='ं'||ch==='ँ') u.push(['n','']);
+    else u.push([ch,'']);
+  }
+  // Urdu bolne mein beech aur akhir ka chhupa 'a' gir jata hai
+  for(let i=u.length-1;i>0;i--){
+    const x=u[i];
+    if(x[2] && (i===u.length-1 || (u[i-1][1] && u[i+1][0] && u[i+1][1]))) x[1]='';
+  }
+  return u.map(x=>x[0]+x[1]).join('');
+}
+const roman=t=>t.replace(/[\u0900-\u0963\u0971-\u097F]+/g,word).replace(/[।॥]/g,'.');
+
+let auto='none';
+const grades={warm:'sepia(.25) saturate(1.3) contrast(1.05)',cinema:'contrast(1.2) saturate(.85) brightness(.95)',bw:'grayscale(1) contrast(1.15)','':'none'};
+
+$('file').onchange=async e=>{
+  const file=e.target.files[0]; if(!file) return;
+  stop(); caps=[]; $('list').textContent=''; $('srt').disabled=true;
+  ['play','cap','save'].forEach(i=>$(i).disabled=true);
+  say('Video khul rahi hai...');
+  try{
+    ac ||= new AudioContext();
+    video.src=URL.createObjectURL(file);
+    await new Promise((ok,no)=>{video.onloadeddata=ok;video.onerror=no});
+    cv.width=video.videoWidth; cv.height=video.videoHeight;
+    raw=await ac.decodeAudioData(await file.arrayBuffer());
+    if(video.duration>1){await new Promise(r=>{video.onseeked=r;video.currentTime=1})}
+    auto=autoGrade(); video.currentTime=0;
+    ['play','cap','save'].forEach(i=>$(i).disabled=false);
+    say('Tayyar. Auto grading lag gayi.');
+  }catch{ say('Ye video nahi khul saki. Awaaz wali MP4 file try karein.') }
+};
+
+function draw(){
+  if(video.readyState>1){
+    g.filter=$('grade').value==='auto'?auto:grades[$('grade').value];
+    g.drawImage(video,0,0,cv.width,cv.height);
+    g.filter='none';
+    const c=caps.find(c=>video.currentTime>=c.s&&video.currentTime<c.e);
+    if(c){
+      const size=Math.round(cv.width*0.065);
+      g.font=`bold ${size}px system-ui`; g.textAlign='center'; g.direction='auto' in g?'auto':'inherit';
+      g.direction=/[\u0600-\u06FF]/.test(c.t)?'rtl':'ltr';
+      const lines=[]; let line='';
+      for(const w of c.t.trim().split(/\s+/)){
+        const next=line?line+' '+w:w;
+        if(line&&g.measureText(next).width>cv.width*0.85){lines.push(line);line=w}else line=next;
+      }
+      lines.push(line);
+      g.lineWidth=size/5; g.lineJoin='round'; g.strokeStyle='#000'; g.fillStyle='#ffe14d';
+      lines.forEach((l,i)=>{const y=cv.height*0.78+(i-lines.length+1)*size*1.5;g.strokeText(l,cv.width/2,y);g.fillText(l,cv.width/2,y)});
+    }
+  }
+  requestAnimationFrame(draw);
+}
+draw();
+
+function stop(){ video.pause(); try{src?.stop()}catch{} src=null; if(rec?.state==='recording') rec.stop(); }
+async function start(extra){
+  await ac.resume();
+  if(video.currentTime){ await new Promise(r=>{video.onseeked=r;video.currentTime=0}) }
+  src=ac.createBufferSource(); src.buffer=raw;
+  src.connect(extra||ac.destination);
+  await video.play(); src.start();
+}
+$('play').onclick=()=>video.paused?start():stop();
+video.onended=stop;
+
+$('cap').onclick=async()=>{
+  $('cap').disabled=true;
+  try{
+    say('Caption model load ho raha hai. Pehli baar waqt lagega...');
+    if(!asr){
+      const {pipeline}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.0');
+      asr=await pipeline('automatic-speech-recognition','Xenova/whisper-small',{dtype:'q8'});
+    }
+    say('Captions ban rahe hain...');
+    const o=new OfflineAudioContext(1,Math.ceil(raw.duration*16000),16000), s=o.createBufferSource();
+    s.buffer=raw; s.connect(o.destination); s.start();
+    const pcm=(await o.startRendering()).getChannelData(0);
+    const r=await asr(pcm,{language:$('lang').value==='roman'?'hindi':$('lang').value,task:'transcribe',return_timestamps:true,chunk_length_s:30,stride_length_s:5});
+    caps=r.chunks.map(c=>({s:c.timestamp[0],e:c.timestamp[1]??raw.duration,t:$('lang').value==='roman'?roman(c.text.trim()):c.text.trim()}));
+    $('list').textContent='';
+    caps.forEach(c=>{const a=document.createElement('textarea');a.dir='auto';a.value=c.t;a.oninput=()=>c.t=a.value;$('list').append(a)});
+    $('srt').disabled=!caps.length;
+    say(caps.length?'Captions tayyar. Ghaltiyan theek kar lein.':'Koi bol nahi mila.');
+  }catch(err){ console.error(err); say('Captions nahi ban sake. Internet check karein aur dobara dabayein.') }
+  $('cap').disabled=false;
+};
+
+function download(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click()}
+$('save').onclick=async()=>{
+  stop();
+  if(!window.MediaRecorder){say('Is browser mein export nahi hota. Chrome use karein.');return}
+  const dest=ac.createMediaStreamDestination();
+  const stream=new MediaStream([...cv.captureStream(30).getVideoTracks(),...dest.stream.getAudioTracks()]);
+  const type=['video/mp4','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
+  const parts=[];
+  rec=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:8e6});
+  rec.ondataavailable=e=>parts.push(e.data);
+  rec.onstop=()=>{download(new Blob(parts,{type}),'reel.'+(type.includes('mp4')?'mp4':'webm'));say('Export khatam. Agar beech mein roka tha to dobara karein.')};
+  await start(dest); rec.start();
+  say('Video ban rahi hai. Khatam hone tak ye tab khula rakhein.');
+};
+
+$('srt').onclick=()=>{
+  const t=x=>new Date(x*1000).toISOString().slice(11,23).replace('.',',');
+  download(new Blob([caps.map((c,i)=>`${i+1}\n${t(c.s)} --> ${t(c.e)}\n${c.t}\n`).join('\n')]),'captions.srt');
+};
+</script>
+</body>
+</html>
